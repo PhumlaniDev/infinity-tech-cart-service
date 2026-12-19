@@ -24,6 +24,7 @@ public class CartItem extends BaseEntity {
   private Long cartItemsId;
   @ManyToOne
   @JoinColumn(name = "cart_id")
+  @ToString.Exclude
   private Cart cart;
   private Long productId;
   private Integer quantity;

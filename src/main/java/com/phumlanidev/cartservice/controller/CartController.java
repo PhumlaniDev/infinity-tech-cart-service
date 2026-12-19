@@ -1,19 +1,21 @@
 package com.phumlanidev.cartservice.controller;
 
 import com.phumlanidev.cartservice.dto.CartDto;
-import com.phumlanidev.cartservice.service.impl.CartServiceImpl;
+import com.phumlanidev.cartservice.service.ICartService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.concurrent.ExecutionException;
+
 @RestController
 @RequestMapping("/api/v1/cart")
 @RequiredArgsConstructor
 public class CartController {
 
-  private final CartServiceImpl cartService;
+  private final ICartService cartService;
 
   @GetMapping
   public ResponseEntity<CartDto> getCart() {
@@ -24,7 +26,7 @@ public class CartController {
   }
 
   @PostMapping("/add")
-  public ResponseEntity<Void> addProductToCart(@Valid Long productId, Integer quantity) {
+  public ResponseEntity<Void> addProductToCart(@Valid Long productId, Integer quantity) throws ExecutionException, InterruptedException {
     cartService.addProductToCart(productId, quantity);
     return ResponseEntity.ok().build();
   }

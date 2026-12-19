@@ -18,7 +18,7 @@ import org.springframework.security.web.SecurityFilterChain;
 @RequiredArgsConstructor
 public class SecurityConfig {
 
-  private final JwtAuthenticationConverter jwtAuthenticationConverter;
+  private final KeycloakJwtAuthConverter keycloakJwtAuthConverter;
 
   /**
    * Comment: this is the placeholder for documentation.
@@ -27,12 +27,12 @@ public class SecurityConfig {
   public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
     http.csrf(AbstractHttpConfigurer::disable).authorizeHttpRequests(
             authorize -> authorize
-                    .requestMatchers("/actuator/**").permitAll()
-                    .requestMatchers("/api/v1/cart/**").hasRole("admin")
-                    .requestMatchers("/api/v1/products/**").hasRole("product-service-role")
+                    .requestMatchers("/actuator/info", "/actuator/health", "/actuator/prometheus").permitAll()
+                    .requestMatchers("/api/v1/cart/**").hasAnyRole("user","admin")
+                    .requestMatchers("/api/v1/products/**").hasAnyRole("user","admin")
                     .anyRequest().authenticated()).oauth2ResourceServer(
                             oauth2 -> oauth2.jwt(jwt ->
-            jwt.jwtAuthenticationConverter(jwtAuthenticationConverter)));
+            jwt.jwtAuthenticationConverter(keycloakJwtAuthConverter)));
     return http.build();
   }
 }

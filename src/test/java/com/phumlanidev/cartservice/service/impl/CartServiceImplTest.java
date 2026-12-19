@@ -1,7 +1,8 @@
 package com.phumlanidev.cartservice.service.impl;
 
-import com.phumlanidev.cartservice.config.JwtAuthenticationConverter;
+import com.phumlanidev.cartservice.config.KeycloakJwtAuthConverter;
 import com.phumlanidev.cartservice.dto.CartDto;
+import com.phumlanidev.cartservice.exception.cart.CartItemNotFoundException;
 import com.phumlanidev.cartservice.mapper.CartMapper;
 import com.phumlanidev.cartservice.model.Cart;
 import com.phumlanidev.cartservice.model.CartItem;
@@ -13,17 +14,18 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
+import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -31,498 +33,685 @@ import static org.mockito.Mockito.*;
 @DisplayName("CartServiceImpl Tests")
 class CartServiceImplTest {
 
-    @Mock private CartRepository cartRepository;
-    @Mock private CartMapper cartMapper;
-    @Mock private HttpServletRequest httpServletRequest;
-    @Mock private AuditLogServiceImpl auditLogService;
-    @Mock private JwtAuthenticationConverter jwtAuthenticationConverter;
-    @Mock private ProductServiceWrapper productServiceWrapper;
+  @Mock private CartRepository cartRepository;
+  @Mock private CartMapper cartMapper;
+  @Mock private HttpServletRequest httpServletRequest;
+  @Mock private AuditLogServiceImpl auditLogService;
+  @Mock private KeycloakJwtAuthConverter keycloakJwtAuthConverter;
+  @Mock private ProductServiceWrapper productServiceWrapper;
+  @Mock private TransactionTemplate transactionTemplate;
 
-    @InjectMocks
-    private CartServiceImpl cartService;
+  @InjectMocks
+  private CartServiceImpl cartService;
 
-    private static final String USER_ID = "user-123";
-    private static final String USERNAME = "phumlani";
-    private static final String CLIENT_IP = "127.0.0.1";
+  private static final String USER_ID = "user-123";
+  private static final String USERNAME = "phumlani";
+  private static final String CLIENT_IP = "127.0.0.1";
 
-    private Cart emptyCart;
+  private Cart emptyCart;
 
-    @BeforeEach
-    void setUp() {
-        lenient().when(jwtAuthenticationConverter.getCurrentUserId()).thenReturn(USER_ID);
-        lenient().when(jwtAuthenticationConverter.getCurrentUsername()).thenReturn(USERNAME);
-        lenient().when(httpServletRequest.getRemoteAddr()).thenReturn(CLIENT_IP);
+  @BeforeEach
+  void setUp() {
+    lenient().when(keycloakJwtAuthConverter.getCurrentUserId()).thenReturn(USER_ID);
+    lenient().when(keycloakJwtAuthConverter.getCurrentUsername()).thenReturn(USERNAME);
+    lenient().when(httpServletRequest.getRemoteAddr()).thenReturn(CLIENT_IP);
 
-        emptyCart = Cart.builder()
-                .userId(USER_ID)
-                .totalPrice(BigDecimal.ZERO)
-                .items(new ArrayList<>())
-                .build();
+    emptyCart = Cart.builder()
+            .userId(USER_ID)
+            .totalPrice(BigDecimal.ZERO)
+            .items(new ArrayList<>())
+            .build();
+  }
+
+  @Nested
+  @DisplayName("getCartByUser")
+  class GetCartByUser {
+
+    @Test
+    @DisplayName("returns CartDto for the current user")
+    void shouldReturnCartDtoForCurrentUser() {
+      CartDto expectedDto = new CartDto();
+      when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
+      when(cartMapper.toDto(any(Cart.class), any(CartDto.class))).thenReturn(expectedDto);
+
+      CartDto result = cartService.getCartByUser();
+
+      assertThat(result).isEqualTo(expectedDto);
+      verify(cartRepository).findByUserId(USER_ID);
     }
 
-    @Nested
-    @DisplayName("getCartByUser")
-    class GetCartByUser {
+    @Test
+    @DisplayName("creates a new cart when none exists, then returns its dto")
+    void shouldCreateCartWhenNoneExistsAndReturnDto() {
+      CartDto expectedDto = new CartDto();
+      when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.empty());
+      when(cartRepository.saveAndFlush(any(Cart.class))).thenReturn(emptyCart);
+      when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
+      when(cartMapper.toDto(any(Cart.class), any(CartDto.class)))
+              .thenReturn(expectedDto);
 
-        @Test
-        @DisplayName("returns CartDto for the current user")
-        void shouldReturnCartDtoForCurrentUser() {
-            CartDto expectedDto = new CartDto();
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
-            when(cartMapper.toDto(any(Cart.class), any(CartDto.class))).thenReturn(expectedDto);
+      CartDto result = cartService.getCartByUser();
 
-            CartDto result = cartService.getCartByUser();
+      assertThat(result).isEqualTo(expectedDto);
 
-            assertThat(result).isEqualTo(expectedDto);
-            verify(cartRepository).findByUserId(USER_ID);
-        }
+      verify(cartRepository).existsByUserId(USER_ID);
+      verify(cartRepository).saveAndFlush(any(Cart.class));
+      verify(cartRepository).findByUserId(USER_ID);
+    }
+  }
 
-        @Test
-        @DisplayName("creates a new cart when none exists, then returns its dto")
-        void shouldCreateCartWhenNoneExistsAndReturnDto() {
-            CartDto expectedDto = new CartDto();
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.empty());
-            when(cartRepository.save(any(Cart.class))).thenReturn(emptyCart);
-            when(cartMapper.toDto(any(Cart.class), any(CartDto.class))).thenReturn(expectedDto);
+  // ═══════════════════════════════════════════════════════════════
+  // addProductToCart()
+  // ═══════════════════════════════════════════════════════════════
 
-            CartDto result = cartService.getCartByUser();
+  @Nested
+  @DisplayName("addProductToCart()")
+  class AddProductToCart {
 
-            assertThat(result).isEqualTo(expectedDto);
-            verify(cartRepository).save(any(Cart.class));
-        }
+    private static final Long   PRODUCT_ID    = 10L;
+    private static final BigDecimal PRICE     = new BigDecimal("199.99");
+
+    @Test
+    @DisplayName("adds a new item when the product is not yet in the cart")
+    void shouldAddNewItemWhenProductNotInCart() {
+      mockTransactionTemplate();
+
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
+
+      when(productServiceWrapper.getProductPriceById(PRODUCT_ID))
+              .thenReturn(PRICE);
+
+      when(cartRepository.existsByUserId(USER_ID))
+              .thenReturn(true);
+
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
+
+      cartService.addProductToCart(PRODUCT_ID, 2);
+
+      assertThat(emptyCart.getItems()).hasSize(1);
+
+      CartItem addedItem = emptyCart.getItems().getFirst();
+
+      assertThat(addedItem.getProductId()).isEqualTo(PRODUCT_ID);
+      assertThat(addedItem.getQuantity()).isEqualTo(2);
+      assertThat(addedItem.getPrice()).isEqualByComparingTo(PRICE);
+
+      BigDecimal expectedTotal = PRICE.multiply(BigDecimal.valueOf(2));
+      assertThat(emptyCart.getTotalPrice())
+              .isEqualByComparingTo(expectedTotal);
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    // addProductToCart()
-    // ═══════════════════════════════════════════════════════════════
+    @Test
+    @DisplayName("updates price but does NOT increment quantity for existing item — exposes the bug")
+    void shouldIncrementQuantityWhenProductAlreadyInCart_currentlyBuggy() {
 
-    @Nested
-    @DisplayName("addProductToCart()")
-    class AddProductToCart {
+      mockTransactionTemplate();
 
-        private static final Long   PRODUCT_ID    = 10L;
-        private static final BigDecimal PRICE     = new BigDecimal("199.99");
+      CartItem existing = CartItem.builder()
+              .cartItemsId(1L)
+              .productId(PRODUCT_ID)
+              .quantity(1)
+              .price(PRICE)
+              .cart(emptyCart)
+              .build();
 
-        @BeforeEach
-        void stubCommon() {
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
-            when(productServiceWrapper.getProductPriceById(PRODUCT_ID)).thenReturn(PRICE);
-        }
+      emptyCart.getItems().add(existing);
 
-        @Test
-        @DisplayName("adds a new item when the product is not yet in the cart")
-        void shouldAddNewItemWhenProductNotInCart() {
-            cartService.addProductToCart(PRODUCT_ID, 2);
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
 
-            ArgumentCaptor<Cart> captor = ArgumentCaptor.forClass(Cart.class);
-            verify(cartRepository).save(captor.capture());
+      when(productServiceWrapper.getProductPriceById(PRODUCT_ID))
+              .thenReturn(PRICE);
 
-            Cart saved = captor.getValue();
-            assertThat(saved.getItems()).hasSize(1);
+      when(cartRepository.existsByUserId(USER_ID))
+              .thenReturn(true);
 
-            CartItem item = saved.getItems().getFirst();
-            assertThat(item.getProductId()).isEqualTo(PRODUCT_ID);
-            assertThat(item.getQuantity()).isEqualTo(2);
-            assertThat(item.getPrice()).isEqualByComparingTo(PRICE);
-        }
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
 
-        @Test
-        @DisplayName("updates price but does NOT increment quantity for existing item — exposes the bug")
-        void shouldIncrementQuantityWhenProductAlreadyInCart_currentlyBuggy() {
-            // Arrange: cart already has 1 unit of PRODUCT_ID
-            CartItem existing = CartItem.builder()
-                    .cartItemsId(1L)
-                    .productId(PRODUCT_ID)
-                    .quantity(1)
-                    .price(PRICE)
-                    .cart(emptyCart)
-                    .build();
-            emptyCart.getItems().add(existing);
+      cartService.addProductToCart(PRODUCT_ID, 3);
 
-            // Act: add 3 more
-            cartService.addProductToCart(PRODUCT_ID, 3);
+      assertThat(emptyCart.getItems()).hasSize(1);
 
-            // Assert: quantity should be 4 (1 + 3) — this FAILS with the current code
-            // because existingItem.setQuantity(existingItem.getQuantity()) sets it to itself.
-            // Fix: existingItem.setQuantity(existingItem.getQuantity() + quantity)
-            ArgumentCaptor<Cart> captor = ArgumentCaptor.forClass(Cart.class);
-            verify(cartRepository).save(captor.capture());
-            assertThat(captor.getValue().getItems().getFirst().getQuantity()).isEqualTo(4);
-        }
+      assertThat(existing.getQuantity()).isEqualTo(4); // 1 + 3 = 4
 
-        @Test
-        @DisplayName("recalculates total price after adding a new item")
-        void shouldRecalculateTotalAfterAddingItem() {
-            cartService.addProductToCart(PRODUCT_ID, 3);
+      assertThat(existing.getPrice()).isEqualByComparingTo(PRICE); // price should remain the same
 
-            ArgumentCaptor<Cart> captor = ArgumentCaptor.forClass(Cart.class);
-            verify(cartRepository).save(captor.capture());
-
-            // 199.99 × 3 = 599.97
-            assertThat(captor.getValue().getTotalPrice())
-                    .isEqualByComparingTo(new BigDecimal("599.97"));
-        }
-
-        @Test
-        @DisplayName("logs an audit event after adding a product")
-        void shouldLogAuditEventAfterAddingProduct() {
-            cartService.addProductToCart(PRODUCT_ID, 2);
-
-            verify(auditLogService).log(
-                    eq("ADD_PRODUCT_CART"),
-                    eq(USER_ID),
-                    eq(USERNAME),
-                    eq(CLIENT_IP),
-                    contains(String.valueOf(PRODUCT_ID))
-            );
-        }
-
-        @Test
-        @DisplayName("sets the cart reference on the new CartItem")
-        void shouldSetCartReferenceOnNewItem() {
-            cartService.addProductToCart(PRODUCT_ID, 1);
-
-            ArgumentCaptor<Cart> captor = ArgumentCaptor.forClass(Cart.class);
-            verify(cartRepository).save(captor.capture());
-            assertThat(captor.getValue().getItems().getFirst().getCart())
-                    .isSameAs(captor.getValue());
-        }
+      assertThat(emptyCart.getTotalPrice())
+              .isEqualByComparingTo(PRICE.multiply(BigDecimal.valueOf(4)));
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    // removeCartItem()
-    // ═══════════════════════════════════════════════════════════════
+    @Test
+    @DisplayName("recalculates total price after adding a new item")
+    void shouldRecalculateTotalAfterAddingItem() {
 
-    @Nested
-    @DisplayName("removeCartItem()")
-    class RemoveCartItem {
+      mockTransactionTemplate();
 
-        @Test
-        @DisplayName("removes the correct item by cartItemId")
-        void shouldRemoveItemByCartItemId() {
-            CartItem item1 = CartItem.builder().cartItemsId(1L).productId(10L)
-                    .quantity(1).price(new BigDecimal("50.00")).cart(emptyCart).build();
-            CartItem item2 = CartItem.builder().cartItemsId(2L).productId(20L)
-                    .quantity(2).price(new BigDecimal("30.00")).cart(emptyCart).build();
-            emptyCart.getItems().addAll(List.of(item1, item2));
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
 
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
+      when(productServiceWrapper.getProductPriceById(PRODUCT_ID))
+              .thenReturn(PRICE);
 
-            cartService.removeCartItem(1L);
+      when(cartRepository.existsByUserId(USER_ID))
+              .thenReturn(true);
 
-            ArgumentCaptor<Cart> captor = ArgumentCaptor.forClass(Cart.class);
-            verify(cartRepository).save(captor.capture());
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
 
-            List<CartItem> remaining = captor.getValue().getItems();
-            assertThat(remaining).hasSize(1);
-            assertThat(remaining.getFirst().getCartItemsId()).isEqualTo(2L);
-        }
+      cartService.addProductToCart(PRODUCT_ID, 2);
 
-        @Test
-        @DisplayName("does nothing when cartItemId does not exist in the cart")
-        void shouldDoNothingWhenItemNotFound() {
-            CartItem item = CartItem.builder().cartItemsId(1L).productId(10L)
-                    .quantity(1).price(new BigDecimal("50.00")).cart(emptyCart).build();
-            emptyCart.getItems().add(item);
+      assertThat(emptyCart.getItems()).hasSize(1);
 
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
+      CartItem item = emptyCart.getItems().getFirst();
 
-            cartService.removeCartItem(999L); // non-existent id
+      assertThat(item.getProductId()).isEqualTo(PRODUCT_ID);
+      assertThat(item.getQuantity()).isEqualTo(2);
+      assertThat(item.getPrice()).isEqualByComparingTo(PRICE);
 
-            ArgumentCaptor<Cart> captor = ArgumentCaptor.forClass(Cart.class);
-            verify(cartRepository).save(captor.capture());
-            assertThat(captor.getValue().getItems()).hasSize(1); // untouched
-        }
+      BigDecimal expectedTotal = PRICE.multiply(BigDecimal.valueOf(2));
+      assertThat(emptyCart.getTotalPrice())
+              .isEqualByComparingTo(expectedTotal);
 
-        @Test
-        @DisplayName("recalculates total after removal")
-        void shouldRecalculateTotalAfterRemoval() {
-            CartItem item1 = CartItem.builder().cartItemsId(1L).productId(10L)
-                    .quantity(2).price(new BigDecimal("50.00")).cart(emptyCart).build();
-            CartItem item2 = CartItem.builder().cartItemsId(2L).productId(20L)
-                    .quantity(1).price(new BigDecimal("30.00")).cart(emptyCart).build();
-            emptyCart.getItems().addAll(List.of(item1, item2));
-            emptyCart.setTotalPrice(new BigDecimal("130.00")); // 2×50 + 1×30
-
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
-
-            cartService.removeCartItem(1L); // remove 2×50 item
-
-            ArgumentCaptor<Cart> captor = ArgumentCaptor.forClass(Cart.class);
-            verify(cartRepository).save(captor.capture());
-            assertThat(captor.getValue().getTotalPrice())
-                    .isEqualByComparingTo(new BigDecimal("30.00"));
-        }
-
-        @Test
-        @DisplayName("logs an audit event after removing an item")
-        void shouldLogAuditEvent() {
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
-
-            cartService.removeCartItem(1L);
-
-            verify(auditLogService).log(
-                    eq("REMOVE_CART_ITEM"),
-                    eq(USER_ID),
-                    eq(USERNAME),
-                    eq(CLIENT_IP),
-                    contains("1")
-            );
-        }
+      verify(cartRepository).findByUserIdForUpdate(USER_ID);
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    // getOrCreateCart()
-    // ═══════════════════════════════════════════════════════════════
+    @Test
+    @DisplayName("logs an audit event after adding a product")
+    void shouldLogAuditEventAfterAddingProduct() {
 
-    @Nested
-    @DisplayName("getOrCreateCart()")
-    class GetOrCreateCart {
+      mockTransactionTemplate();
 
-        @Test
-        @DisplayName("returns existing cart when found")
-        void shouldReturnExistingCart() {
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
 
-            Cart result = cartService.getOrCreateCart(USER_ID);
+      when(productServiceWrapper.getProductPriceById(PRODUCT_ID))
+              .thenReturn(PRICE);
 
-            assertThat(result).isSameAs(emptyCart);
-            verify(cartRepository, never()).save(any());
-        }
+      when(cartRepository.existsByUserId(USER_ID))
+              .thenReturn(true);
 
-        @Test
-        @DisplayName("creates and returns new cart when none exists")
-        void shouldCreateCartWhenNotFound() {
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.empty());
-            when(cartRepository.save(any(Cart.class))).thenReturn(emptyCart);
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
+      cartService.addProductToCart(PRODUCT_ID, 2);
 
-            Cart result = cartService.getOrCreateCart(USER_ID);
-
-            assertThat(result).isNotNull();
-            assertThat(result.getUserId()).isEqualTo(USER_ID);
-            assertThat(result.getTotalPrice()).isEqualByComparingTo(BigDecimal.ZERO);
-            assertThat(result.getItems()).isEmpty();
-
-            verify(cartRepository).save(any(Cart.class));
-        }
-
-        @Test
-        @DisplayName("new cart is initialised with an empty mutable item list")
-        void shouldInitialiseNewCartWithEmptyMutableList() {
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.empty());
-            when(cartRepository.save(any(Cart.class))).thenAnswer(inv -> inv.getArgument(0));
-
-            Cart result = cartService.getOrCreateCart(USER_ID);
-
-            // Must be mutable — we add items to it later
-            assertThat(result.getItems()).isInstanceOf(ArrayList.class).isEmpty();
-        }
+      verify(auditLogService).log(
+              eq("ADD_PRODUCT_CART"),
+              eq(USER_ID),
+              eq(USERNAME),
+              eq(CLIENT_IP),
+              contains(String.valueOf(PRODUCT_ID))
+      );
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    // clearCart()
-    // ═══════════════════════════════════════════════════════════════
+    @Test
+    @DisplayName("sets the cart reference on the new CartItem")
+    void shouldSetCartReferenceOnNewItem() {
 
-    @Nested
-    @DisplayName("clearCart()")
-    class ClearCart {
+      mockTransactionTemplate();
 
-        @Test
-        @DisplayName("removes all items from the cart")
-        void shouldClearAllItems() {
-            CartItem item = CartItem.builder().cartItemsId(1L).productId(10L)
-                    .quantity(2).price(new BigDecimal("50.00")).cart(emptyCart).build();
-            emptyCart.getItems().add(item);
-            emptyCart.setTotalPrice(new BigDecimal("100.00"));
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
 
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
+      when(productServiceWrapper.getProductPriceById(PRODUCT_ID))
+              .thenReturn(PRICE);
 
-            cartService.clearCart();
+      when(cartRepository.existsByUserId(USER_ID))
+              .thenReturn(true);
 
-            ArgumentCaptor<Cart> captor = ArgumentCaptor.forClass(Cart.class);
-            verify(cartRepository).save(captor.capture());
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
 
-            assertThat(captor.getValue().getItems()).isEmpty();
-        }
 
-        @Test
-        @DisplayName("resets total price to zero after clearing")
-        void shouldResetTotalPriceToZero() {
-            emptyCart.setTotalPrice(new BigDecimal("250.00"));
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
+      cartService.addProductToCart(PRODUCT_ID, 1);
 
-            cartService.clearCart();
+      CartItem addedItem = emptyCart.getItems().getFirst();
+      assertThat(addedItem.getCart()).isSameAs(emptyCart);
+    }
+  }
 
-            ArgumentCaptor<Cart> captor = ArgumentCaptor.forClass(Cart.class);
-            verify(cartRepository).save(captor.capture());
-            assertThat(captor.getValue().getTotalPrice()).isEqualByComparingTo(BigDecimal.ZERO);
-        }
+  // ═══════════════════════════════════════════════════════════════
+  // removeCartItem()
+  // ═══════════════════════════════════════════════════════════════
 
-        @Test
-        @DisplayName("does not throw when cart is already empty")
-        void shouldNotThrowWhenCartAlreadyEmpty() {
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
+  @Nested
+  @DisplayName("removeCartItem()")
+  class RemoveCartItem {
 
-            // emptyCart has no items — should be a no-op, not an exception
-            org.assertj.core.api.Assertions.assertThatCode(() -> cartService.clearCart())
-                    .doesNotThrowAnyException();
-        }
+    @Test
+    @DisplayName("removes the correct item by cartItemId")
+    void shouldRemoveItemByCartItemId() {
 
-        @Test
-        @DisplayName("logs an audit event after clearing")
-        void shouldLogAuditEvent() {
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
+      mockTransactionTemplate();
 
-            cartService.clearCart();
+      CartItem item1 = CartItem.builder()
+              .cartItemsId(1L)
+              .productId(10L)
+              .quantity(1)
+              .price(new BigDecimal("50.00"))
+              .cart(emptyCart)
+              .build();
 
-            verify(auditLogService).log(
-                    eq("CLEAR_CART"),
-                    eq(USER_ID),
-                    eq(USERNAME),
-                    eq(CLIENT_IP),
-                    anyString()
-            );
-        }
+      CartItem item2 = CartItem.builder()
+              .cartItemsId(2L)
+              .productId(20L)
+              .quantity(2)
+              .price(new BigDecimal("30.00"))
+              .cart(emptyCart)
+              .build();
+
+      emptyCart.getItems()
+              .addAll(List.of(item1, item2));
+
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
+
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
+
+      cartService.removeCartItem(1L);
+
+      assertThat(emptyCart.getItems()).hasSize(1);
+      assertThat(emptyCart.getItems().getFirst().getCartItemsId()).isEqualTo(2L);
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    // updateCartItemQuantity()
-    // ═══════════════════════════════════════════════════════════════
+    @Test
+    @DisplayName("does nothing when cartItemId does not exist in the cart")
+    void shouldDoNothingWhenItemNotFound() {
 
-    @Nested
-    @DisplayName("updateCartItemQuantity()")
-    class UpdateCartItemQuantity {
+      mockTransactionTemplate();
 
-        @Test
-        @DisplayName("updates quantity of the matching cart item")
-        void shouldUpdateQuantityOfMatchingItem() {
-            CartItem item = CartItem.builder().cartItemsId(1L).productId(10L)
-                    .quantity(1).price(new BigDecimal("50.00")).cart(emptyCart).build();
-            emptyCart.getItems().add(item);
+      CartItem item = CartItem.builder()
+              .cartItemsId(1L)
+              .productId(10L)
+              .quantity(1)
+              .price(new BigDecimal("50.00"))
+              .cart(emptyCart)
+              .build();
 
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
+      emptyCart.getItems().add(item);
 
-            cartService.updateCartItemQuantity(1L, 5);
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
 
-            ArgumentCaptor<Cart> captor = ArgumentCaptor.forClass(Cart.class);
-            verify(cartRepository).save(captor.capture());
-            assertThat(captor.getValue().getItems().getFirst().getQuantity()).isEqualTo(5);
-        }
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
 
-        @Test
-        @DisplayName("does not modify other items in the cart")
-        void shouldNotModifyOtherItems() {
-            CartItem item1 = CartItem.builder().cartItemsId(1L).productId(10L)
-                    .quantity(1).price(new BigDecimal("50.00")).cart(emptyCart).build();
-            CartItem item2 = CartItem.builder().cartItemsId(2L).productId(20L)
-                    .quantity(3).price(new BigDecimal("20.00")).cart(emptyCart).build();
-            emptyCart.getItems().addAll(List.of(item1, item2));
+      assertThatThrownBy(() -> cartService.removeCartItem(999L))
+              .isInstanceOf(CartItemNotFoundException.class)
+              .hasMessageContaining("Cart item not found: 999");
 
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
+      assertThat(emptyCart.getItems()).hasSize(1);
+      assertThat(emptyCart.getItems().getFirst().getCartItemsId()).isEqualTo(1L);
 
-            cartService.updateCartItemQuantity(1L, 10);
-
-            ArgumentCaptor<Cart> captor = ArgumentCaptor.forClass(Cart.class);
-            verify(cartRepository).save(captor.capture());
-
-            CartItem untouched = captor.getValue().getItems().stream()
-                    .filter(i -> i.getCartItemsId().equals(2L))
-                    .findFirst().orElseThrow();
-            assertThat(untouched.getQuantity()).isEqualTo(3); // unchanged
-        }
-
-        @Test
-        @DisplayName("recalculates total after quantity update")
-        void shouldRecalculateTotalAfterQuantityUpdate() {
-            CartItem item = CartItem.builder().cartItemsId(1L).productId(10L)
-                    .quantity(1).price(new BigDecimal("50.00")).cart(emptyCart).build();
-            emptyCart.getItems().add(item);
-
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
-
-            cartService.updateCartItemQuantity(1L, 4);
-
-            ArgumentCaptor<Cart> captor = ArgumentCaptor.forClass(Cart.class);
-            verify(cartRepository).save(captor.capture());
-            // 50.00 × 4 = 200.00
-            assertThat(captor.getValue().getTotalPrice())
-                    .isEqualByComparingTo(new BigDecimal("200.00"));
-        }
-
-        @Test
-        @DisplayName("does not save when cartItemId is not found")
-        void shouldSaveEvenWhenItemNotFound() {
-            // ifPresent means it silently skips — cart is still saved (recalculate + save always runs)
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
-
-            cartService.updateCartItemQuantity(999L, 5);
-
-            verify(cartRepository).save(emptyCart); // save still called, but nothing changed
-        }
-
-        @Test
-        @DisplayName("logs an audit event after updating quantity")
-        void shouldLogAuditEvent() {
-            CartItem item = CartItem.builder().cartItemsId(1L).productId(10L)
-                    .quantity(1).price(new BigDecimal("50.00")).cart(emptyCart).build();
-            emptyCart.getItems().add(item);
-
-            when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(emptyCart));
-
-            cartService.updateCartItemQuantity(1L, 3);
-
-            verify(auditLogService).log(
-                    eq("UPDATE_CART_ITEM_QUANTITY"),
-                    eq(USER_ID),
-                    eq(USERNAME),
-                    eq(CLIENT_IP),
-                    contains("1")
-            );
-        }
+      verifyNoInteractions(auditLogService);
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    // recalculateCartTotal()
-    // ═══════════════════════════════════════════════════════════════
+    @Test
+    @DisplayName("recalculates total after removal")
+    void shouldRecalculateTotalAfterRemoval() {
 
-    @Nested
-    @DisplayName("recalculateCartTotal()")
-    class RecalculateCartTotal {
+      mockTransactionTemplate();
 
-        @Test
-        @DisplayName("correctly sums price × quantity across all items")
-        void shouldSumAllItemTotals() {
-            CartItem item1 = CartItem.builder().cartItemsId(1L).productId(10L)
-                    .quantity(2).price(new BigDecimal("100.00")).cart(emptyCart).build();
-            CartItem item2 = CartItem.builder().cartItemsId(2L).productId(20L)
-                    .quantity(3).price(new BigDecimal("50.00")).cart(emptyCart).build();
-            emptyCart.getItems().addAll(List.of(item1, item2));
+      CartItem item1 = CartItem.builder()
+              .cartItemsId(1L)
+              .productId(10L)
+              .quantity(2)
+              .price(new BigDecimal("50.00"))
+              .cart(emptyCart)
+              .build();
 
-            cartService.recalculateCartTotal(emptyCart);
+      CartItem item2 = CartItem.builder()
+              .cartItemsId(2L)
+              .productId(20L)
+              .quantity(1)
+              .price(new BigDecimal("30.00"))
+              .cart(emptyCart)
+              .build();
 
-            // (2 × 100) + (3 × 50) = 200 + 150 = 350
-            assertThat(emptyCart.getTotalPrice()).isEqualByComparingTo(new BigDecimal("350.00"));
-        }
 
-        @Test
-        @DisplayName("sets total to zero when cart is empty")
-        void shouldSetTotalToZeroForEmptyCart() {
-            cartService.recalculateCartTotal(emptyCart);
+      emptyCart.getItems().addAll(List.of(item1, item2));
+      emptyCart.setTotalPrice(new BigDecimal("130.00")); // 2×50 + 1×30
 
-            assertThat(emptyCart.getTotalPrice()).isEqualByComparingTo(BigDecimal.ZERO);
-        }
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
 
-        @Test
-        @DisplayName("handles single item correctly")
-        void shouldHandleSingleItem() {
-            CartItem item = CartItem.builder().cartItemsId(1L).productId(10L)
-                    .quantity(5).price(new BigDecimal("19.99")).cart(emptyCart).build();
-            emptyCart.getItems().add(item);
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
 
-            cartService.recalculateCartTotal(emptyCart);
+      cartService.removeCartItem(1L); // remove 2×50 item
 
-            // 5 × 19.99 = 99.95
-            assertThat(emptyCart.getTotalPrice()).isEqualByComparingTo(new BigDecimal("99.95"));
-        }
+      assertThat(emptyCart.getItems()).hasSize(1);
+      assertThat(emptyCart.getTotalPrice()).isEqualByComparingTo(new BigDecimal("30.00")); // only 1×30
     }
+
+    @Test
+    @DisplayName("logs an audit event after removing an item")
+    void shouldLogAuditEvent() {
+      mockTransactionTemplate();
+
+      CartItem item = CartItem.builder()
+              .cartItemsId(1L)
+              .productId(10L)
+              .quantity(1)
+              .price(new BigDecimal("50.00"))
+              .cart(emptyCart)
+              .build();
+
+      emptyCart.getItems().add(item);
+
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
+
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
+
+      cartService.removeCartItem(1L);
+
+      verify(auditLogService).log(
+              eq("REMOVE_CART_ITEM"),
+              eq(USER_ID),
+              eq(USERNAME),
+              eq(CLIENT_IP),
+              contains("1")
+      );
+
+      assertThat(emptyCart.getItems()).isEmpty();
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // clearCart()
+  // ═══════════════════════════════════════════════════════════════
+
+  @Nested
+  @DisplayName("clearCart()")
+  class ClearCart {
+
+    @Test
+    @DisplayName("removes all items from the cart")
+    void shouldClearAllItems() {
+
+      mockTransactionTemplate();
+
+      CartItem item = CartItem.builder()
+              .cartItemsId(1L)
+              .productId(10L)
+              .quantity(2)
+              .price(new BigDecimal("50.00"))
+              .cart(emptyCart)
+              .build();
+
+      emptyCart.getItems().add(item);
+      emptyCart.setTotalPrice(new BigDecimal("100.00"));
+
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
+
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
+
+      cartService.clearCart();
+
+      assertThat(emptyCart.getItems()).isEmpty();
+      assertThat(emptyCart.getTotalPrice())
+              .isEqualByComparingTo(BigDecimal.ZERO);
+    }
+
+    @Test
+    @DisplayName("resets total price to zero after clearing")
+    void shouldResetTotalPriceToZero() {
+
+      mockTransactionTemplate();
+
+      emptyCart.setTotalPrice(new BigDecimal("250.00"));
+
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
+
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
+
+      cartService.clearCart();
+
+      assertThat(emptyCart.getTotalPrice())
+              .isEqualByComparingTo(BigDecimal.ZERO);
+    }
+
+    @Test
+    @DisplayName("does not throw when cart is already empty")
+    void shouldNotThrowWhenCartAlreadyEmpty() {
+
+      mockTransactionTemplate();
+
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
+
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
+
+      assertThatCode(() -> cartService.clearCart())
+              .doesNotThrowAnyException();
+
+      // emptyCart has no items — should be a no-op, not an exception
+      assertThatCode(() -> cartService.clearCart())
+              .doesNotThrowAnyException();
+
+      assertThat(emptyCart.getItems()).isEmpty();
+      assertThat(emptyCart.getTotalPrice())
+              .isEqualByComparingTo(BigDecimal.ZERO);
+    }
+
+    @Test
+    @DisplayName("logs an audit event after clearing")
+    void shouldLogAuditEvent() {
+      mockTransactionTemplate();
+
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
+
+      cartService.clearCart();
+
+      verify(auditLogService).log(
+              eq("CLEAR_CART"),
+              eq(USER_ID),
+              eq(USERNAME),
+              eq(CLIENT_IP),
+              anyString()
+      );
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // updateCartItemQuantity()
+  // ═══════════════════════════════════════════════════════════════
+
+  @Nested
+  @DisplayName("updateCartItemQuantity()")
+  class UpdateCartItemQuantity {
+
+    @Test
+    @DisplayName("updates quantity of the matching cart item")
+    void shouldUpdateQuantityOfMatchingItem() {
+
+      mockTransactionTemplate();
+
+      CartItem item = CartItem.builder()
+              .cartItemsId(1L)
+              .productId(10L)
+              .quantity(1)
+              .price(new BigDecimal("50.00"))
+              .cart(emptyCart)
+              .build();
+
+      emptyCart.getItems().add(item);
+
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
+
+      cartService.updateCartItemQuantity(1L, 5);
+
+      assertThat(item.getQuantity()).isEqualTo(5);
+    }
+
+    @Test
+    @DisplayName("does not modify other items in the cart")
+    void shouldNotModifyOtherItems() {
+
+      mockTransactionTemplate();
+
+      CartItem item1 = CartItem.builder()
+              .cartItemsId(1L)
+              .productId(10L)
+              .quantity(1)
+              .price(new BigDecimal("50.00"))
+              .cart(emptyCart)
+              .build();
+
+      CartItem item2 = CartItem.builder()
+              .cartItemsId(2L)
+              .productId(20L)
+              .quantity(3)
+              .price(new BigDecimal("20.00"))
+              .cart(emptyCart)
+              .build();
+
+      emptyCart.getItems().addAll(List.of(item1, item2));
+
+      when(cartRepository.findByUserIdForUpdate(USER_ID)).thenReturn(Optional.of(emptyCart));
+
+      cartService.updateCartItemQuantity(1L, 10);
+
+      assertThat(item1.getQuantity()).isEqualTo(10);
+      assertThat(item2.getQuantity()).isEqualTo(3); // unchanged
+    }
+
+    @Test
+    @DisplayName("recalculates total after quantity update")
+    void shouldRecalculateTotalAfterQuantityUpdate() {
+
+      mockTransactionTemplate();
+
+      CartItem item = CartItem.builder()
+              .cartItemsId(1L)
+              .productId(10L)
+              .quantity(1)
+              .price(new BigDecimal("50.00"))
+              .cart(emptyCart)
+              .build();
+
+      emptyCart.getItems().add(item);
+
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
+
+      cartService.updateCartItemQuantity(1L, 4);
+
+
+      assertThat(item.getQuantity()).isEqualTo(4);
+      assertThat(emptyCart.getTotalPrice())
+              .isEqualByComparingTo(new BigDecimal("200.00")); // 4 × 50
+    }
+
+    @Test
+    @DisplayName("does not save when cartItemId is not found")
+    void shouldNotSaveWhenItemNotFound() {
+
+      mockTransactionTemplate();
+
+      when(keycloakJwtAuthConverter.getCurrentUserId())
+              .thenReturn(USER_ID);
+
+      // ifPresent means it silently skips — cart is still saved (recalculate + save always runs)
+      when(cartRepository.findByUserIdForUpdate(USER_ID))
+              .thenReturn(Optional.of(emptyCart));
+
+      assertThatThrownBy(() -> cartService.updateCartItemQuantity(999L, 5))
+              .isInstanceOf(CartItemNotFoundException.class)
+              .hasMessageContaining("Cart item not found: 999");
+
+      verify(cartRepository).findByUserIdForUpdate(USER_ID);
+      verify(cartRepository, never()).save(any(Cart.class));
+      verifyNoInteractions(auditLogService);
+    }
+
+    @Test
+    @DisplayName("logs an audit event after updating quantity")
+    void shouldLogAuditEvent() {
+
+      mockTransactionTemplate();
+
+      CartItem item = CartItem.builder().cartItemsId(1L).productId(10L)
+              .quantity(1).price(new BigDecimal("50.00")).cart(emptyCart).build();
+      emptyCart.getItems().add(item);
+
+      when(cartRepository.findByUserIdForUpdate(USER_ID)).thenReturn(Optional.of(emptyCart));
+
+      cartService.updateCartItemQuantity(1L, 3);
+
+      verify(auditLogService).log(
+              eq("UPDATE_CART_ITEM_QUANTITY"),
+              eq(USER_ID),
+              eq(USERNAME),
+              eq(CLIENT_IP),
+              contains("1")
+      );
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // recalculateCartTotal()
+  // ═══════════════════════════════════════════════════════════════
+
+  @Nested
+  @DisplayName("recalculateCartTotal()")
+  class RecalculateCartTotal {
+
+    @Test
+    @DisplayName("correctly sums price × quantity across all items")
+    void shouldSumAllItemTotals() {
+      CartItem item1 = CartItem.builder().cartItemsId(1L).productId(10L)
+              .quantity(2).price(new BigDecimal("100.00")).cart(emptyCart).build();
+      CartItem item2 = CartItem.builder().cartItemsId(2L).productId(20L)
+              .quantity(3).price(new BigDecimal("50.00")).cart(emptyCart).build();
+      emptyCart.getItems().addAll(List.of(item1, item2));
+
+      cartService.recalculateCartTotal(emptyCart);
+
+      // (2 × 100) + (3 × 50) = 200 + 150 = 350
+      assertThat(emptyCart.getTotalPrice()).isEqualByComparingTo(new BigDecimal("350.00"));
+    }
+
+    @Test
+    @DisplayName("sets total to zero when cart is empty")
+    void shouldSetTotalToZeroForEmptyCart() {
+      cartService.recalculateCartTotal(emptyCart);
+
+      assertThat(emptyCart.getTotalPrice()).isEqualByComparingTo(BigDecimal.ZERO);
+    }
+
+    @Test
+    @DisplayName("handles single item correctly")
+    void shouldHandleSingleItem() {
+      CartItem item = CartItem.builder().cartItemsId(1L).productId(10L)
+              .quantity(5).price(new BigDecimal("19.99")).cart(emptyCart).build();
+      emptyCart.getItems().add(item);
+
+      cartService.recalculateCartTotal(emptyCart);
+
+      // 5 × 19.99 = 99.95
+      assertThat(emptyCart.getTotalPrice()).isEqualByComparingTo(new BigDecimal("99.95"));
+    }
+  }
+
+  private void mockTransactionTemplate() {
+    doAnswer(invocation -> {
+      Consumer<TransactionStatus> callback = invocation.getArgument(0);
+      callback.accept(mock(TransactionStatus.class));
+      return null;
+    }).when(transactionTemplate)
+            .executeWithoutResult(ArgumentMatchers.<Consumer<TransactionStatus>>any());
+  }
 }

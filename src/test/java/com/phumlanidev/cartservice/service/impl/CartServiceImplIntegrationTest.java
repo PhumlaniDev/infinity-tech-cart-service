@@ -2,9 +2,10 @@ package com.phumlanidev.cartservice.service.impl;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.WireMock;
-import com.phumlanidev.cartservice.config.JwtAuthenticationConverter;
+import com.phumlanidev.cartservice.config.KeycloakJwtAuthConverter;
 import com.phumlanidev.cartservice.config.KeycloakTokenProvider;
 import com.phumlanidev.cartservice.dto.CartDto;
+import com.phumlanidev.cartservice.exception.cart.CartItemNotFoundException;
 import com.phumlanidev.cartservice.model.Cart;
 import com.phumlanidev.cartservice.model.CartItem;
 import com.phumlanidev.cartservice.repository.CartRepository;
@@ -31,8 +32,7 @@ import java.util.Optional;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.lenient;
 
 
@@ -98,7 +98,7 @@ public class CartServiceImplIntegrationTest {
   }
 
   @MockitoBean
-  private JwtAuthenticationConverter jwtAuthConverter;
+  private KeycloakJwtAuthConverter jwtAuthConverter;
 
   @MockitoBean
   private AuditLogServiceImpl auditLogService;
@@ -114,7 +114,6 @@ public class CartServiceImplIntegrationTest {
 
   private static final String USER_ID = "user-integration-123";
   private static final String USERNAME = "phumlani";
-  private static final String CLIENT_IP = "127.0.0.1";
   private static final Long PRODUCT_ID = 42L;
   private static final BigDecimal PRODUCT_PRICE = new BigDecimal("299.99");
 
@@ -300,7 +299,8 @@ public class CartServiceImplIntegrationTest {
     void shouldLeaveCartUnchangedWhenItemNotFound() {
       cartService.addProductToCart(PRODUCT_ID, 1);
 
-      cartService.removeCartItem(99999L); // non-existent
+      assertThatThrownBy(() -> cartService.removeCartItem(99999L))
+              .isInstanceOf(CartItemNotFoundException.class);
 
       Cart cart = cartRepository.findByUserId(USER_ID).orElseThrow();
       assertThat(cart.getItems()).hasSize(1); // untouched
@@ -390,36 +390,6 @@ public class CartServiceImplIntegrationTest {
               .findFirst().orElseThrow();
 
       assertThat(secondItem.getQuantity()).isEqualTo(2); // unchanged
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // getOrCreateCart()
-  // ═══════════════════════════════════════════════════════════════
-
-  @Nested
-  @DisplayName("getOrCreateCart()")
-  class GetOrCreateCart {
-
-    @Test
-    @DisplayName("persists a new cart with zero total and empty items list")
-    void shouldPersistNewCartWithDefaults() {
-      Cart cart = cartService.getOrCreateCart(USER_ID);
-
-      assertThat(cart.getCartId()).isNotNull(); // DB assigned an ID
-      assertThat(cart.getUserId()).isEqualTo(USER_ID);
-      assertThat(cart.getTotalPrice()).isEqualByComparingTo(BigDecimal.ZERO);
-      assertThat(cart.getItems()).isEmpty();
-    }
-
-    @Test
-    @DisplayName("returns the same cart on repeated calls without creating duplicates")
-    void shouldReturnSameCartOnRepeatedCalls() {
-      Cart first  = cartService.getOrCreateCart(USER_ID);
-      Cart second = cartService.getOrCreateCart(USER_ID);
-
-      assertThat(first.getCartId()).isEqualTo(second.getCartId());
-      assertThat(cartRepository.findAll()).hasSize(1);
     }
   }
 }

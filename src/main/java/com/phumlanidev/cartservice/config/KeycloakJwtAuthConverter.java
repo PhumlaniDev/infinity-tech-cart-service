@@ -17,7 +17,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 @Component
-public class JwtAuthenticationConverter implements Converter<Jwt, AbstractAuthenticationToken> {
+public class KeycloakJwtAuthConverter implements Converter<Jwt, AbstractAuthenticationToken> {
 
   @Value("${keycloak.principle-attribute}")
   private String principleAttribute;

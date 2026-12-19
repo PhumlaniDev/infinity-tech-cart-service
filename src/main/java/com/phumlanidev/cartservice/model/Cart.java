@@ -11,7 +11,7 @@ import java.util.List;
  * Comment: this is the placeholder for documentation.
  */
 @Entity
-@Table
+@Table(name = "cart", uniqueConstraints = @UniqueConstraint(name = "uk_cart_user_id", columnNames = "user_id"))
 @Getter
 @Setter
 @ToString
@@ -24,6 +24,7 @@ public class Cart extends BaseEntity {
   @GeneratedValue(strategy = GenerationType.IDENTITY)
   @Column(name = "id")
   private Long cartId;
+  @Column(name = "user_id")
   private String userId;
   @OneToMany(mappedBy = "cart", cascade = CascadeType.ALL,
           orphanRemoval = true, fetch = FetchType.EAGER)

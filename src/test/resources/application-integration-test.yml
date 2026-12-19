@@ -5,7 +5,7 @@ spring:
     config:
       enabled: false
   
-  # JPA - create create schema from entities
+  # JPA - create schema from entities
   jpa:
     hibernate:
       ddl-auto: create-drop
