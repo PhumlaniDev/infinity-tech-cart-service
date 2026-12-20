@@ -53,7 +53,7 @@ public class CartServiceImpl implements ICartService {
 
     transactionTemplate.executeWithoutResult(_ -> {
       Cart cart = cartRepository.findByUserIdForUpdate(userId)
-              .orElseThrow(() -> new CartItemNotFoundException(STR."Cart missing for user: \{userId}"));
+              .orElseThrow(() -> new CartItemNotFoundException("Cart missing for user: " + userId));
       cart.getItems().stream()
               .filter(i -> i.getProductId().equals(productId))
               .findFirst()
@@ -72,7 +72,7 @@ public class CartServiceImpl implements ICartService {
     });
 
     logAudit("ADD_PRODUCT_CART",
-            STR."Product added to cart: \{productId}, Quantity: \{quantity}");
+            "Product added to cart: " + productId + ", Quantity: " + quantity);
 
   }
 
@@ -81,15 +81,15 @@ public class CartServiceImpl implements ICartService {
     String userId = keycloakJwtAuthConverter.getCurrentUserId();
     transactionTemplate.executeWithoutResult(_ -> {
       Cart cart = cartRepository.findByUserIdForUpdate(userId)
-              .orElseThrow(() -> new CartItemNotFoundException(STR."Cart not found: \{cartItemId}"));
+              .orElseThrow(() -> new CartItemNotFoundException("Cart not found: " + cartItemId));
       if (!cart.getItems().removeIf(i -> i.getCartItemsId().equals(cartItemId))) {
-        throw new CartItemNotFoundException(STR."Cart item not found: \{cartItemId}");
+        throw new CartItemNotFoundException("Cart item not found: " + cartItemId);
       }
       recalculateCartTotal(cart);
     });
 
     logAudit("REMOVE_CART_ITEM",
-            STR."Cart item removed: \{cartItemId}");
+            "Cart item removed: " + cartItemId);
   }
 
   @Override
@@ -103,7 +103,7 @@ public class CartServiceImpl implements ICartService {
             }));
 
     logAudit("CLEAR_CART",
-            STR."Cart cleared for user: \{userId}");
+            "Cart cleared for user: " + userId);
   }
 
   @Override
@@ -111,17 +111,17 @@ public class CartServiceImpl implements ICartService {
     String userId = keycloakJwtAuthConverter.getCurrentUserId();
     transactionTemplate.executeWithoutResult(_ -> {
       Cart cart = cartRepository.findByUserIdForUpdate(userId)
-              .orElseThrow(() -> new CartItemNotFoundException(STR."Cart missing for user: \{userId}"));
+              .orElseThrow(() -> new CartItemNotFoundException("Cart missing for user: " + userId));
       CartItem itemToRemove = cart.getItems().stream()
               .filter(item -> item.getCartItemsId().equals(cartItemId))
               .findFirst()
-              .orElseThrow(() -> new CartItemNotFoundException(STR."Cart item not found: \{cartItemId}"));
+              .orElseThrow(() -> new CartItemNotFoundException("Cart item not found: " + cartItemId));
       itemToRemove.setQuantity(quantity);
       recalculateCartTotal(cart);
     });
 
     logAudit("UPDATE_CART_ITEM_QUANTITY",
-            STR."Cart item quantity updated: \{cartItemId}, New Quantity: \{quantity}");
+            "Cart item quantity updated: " + cartItemId + ", New Quantity: " + quantity);
   }
 
   @Override

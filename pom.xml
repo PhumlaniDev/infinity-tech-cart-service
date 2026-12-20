@@ -295,6 +295,7 @@
               <goal>repackage</goal>
             </goals>
             <configuration>
+              <mainClass>com.phumlanidev.cartservice.CartServiceApplication</mainClass>
               <classifier>exec</classifier>   <!-- fat JAR → app-exec.jar -->
             </configuration>
           </execution>
