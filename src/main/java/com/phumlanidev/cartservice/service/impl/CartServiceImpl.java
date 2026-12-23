@@ -51,7 +51,7 @@ public class CartServiceImpl implements ICartService {
     BigDecimal productPrice = productServiceWrapper.getProductPriceById(productId);
     ensureCartExists(userId);
 
-    transactionTemplate.executeWithoutResult(_ -> {
+    transactionTemplate.executeWithoutResult(status -> {
       Cart cart = cartRepository.findByUserIdForUpdate(userId)
               .orElseThrow(() -> new CartItemNotFoundException("Cart missing for user: " + userId));
       cart.getItems().stream()
@@ -79,7 +79,7 @@ public class CartServiceImpl implements ICartService {
   @Override
   public void removeCartItem(Long cartItemId) {
     String userId = keycloakJwtAuthConverter.getCurrentUserId();
-    transactionTemplate.executeWithoutResult(_ -> {
+    transactionTemplate.executeWithoutResult(status -> {
       Cart cart = cartRepository.findByUserIdForUpdate(userId)
               .orElseThrow(() -> new CartItemNotFoundException("Cart not found: " + cartItemId));
       if (!cart.getItems().removeIf(i -> i.getCartItemsId().equals(cartItemId))) {
@@ -96,7 +96,7 @@ public class CartServiceImpl implements ICartService {
   public void clearCart() {
     String userId = keycloakJwtAuthConverter.getCurrentUserId();
 
-    transactionTemplate.executeWithoutResult(_ -> cartRepository.findByUserIdForUpdate(userId)
+    transactionTemplate.executeWithoutResult(status -> cartRepository.findByUserIdForUpdate(userId)
             .ifPresent(cart -> {
               cart.getItems().clear();
               cart.setTotalPrice(BigDecimal.ZERO);
@@ -109,7 +109,7 @@ public class CartServiceImpl implements ICartService {
   @Override
   public void updateCartItemQuantity(Long cartItemId, Integer quantity) {
     String userId = keycloakJwtAuthConverter.getCurrentUserId();
-    transactionTemplate.executeWithoutResult(_ -> {
+    transactionTemplate.executeWithoutResult(status -> {
       Cart cart = cartRepository.findByUserIdForUpdate(userId)
               .orElseThrow(() -> new CartItemNotFoundException("Cart missing for user: " + userId));
       CartItem itemToRemove = cart.getItems().stream()
