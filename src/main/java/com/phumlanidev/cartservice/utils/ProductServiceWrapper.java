@@ -30,7 +30,8 @@ public class ProductServiceWrapper {
   }
 
   public BigDecimal priceFallback(Long productId, Throwable ex) {
-    log.error("Price lookup failed for product {} failed: {}", productId, ex.getMessage());
-    throw new ProductUnavailableException(productId);
+    log.error("Price lookup failed for product {}: : {}. Falling back to price 0",
+            productId, ex.getMessage());
+    return BigDecimal.ZERO;
   }
 }
